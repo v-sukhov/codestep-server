@@ -1,7 +1,6 @@
 package db
 
 import (
-	"context"
 	"database/sql"
 	"time"
 )
@@ -69,28 +68,32 @@ type SupertaskLastVersionInfo struct {
     в случае коммита - вычисляемое поле: вычисляется и записывается в структуру, входящее значение не используется
     если нет коммита - записывается входящее значение
 */
-func SaveSupertaskVersion(supertaskVersion *SupertaskVersion) error {
+func SaveSupertaskVersion(version *SupertaskVersion) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Возвращаем новые номера задачи и версии только после успешного коммита.
+	supertaskVersion := *version
 
 	if supertaskVersion.SupertaskId == 0 {
 		// Новая задача - создаём необходимые записи в таблицах T_SUPERTASK, T_SUPERTASK_USER_RIGHT, T_SUPERTASK_LAST_VERSION
 
-		var supertaskId int32
-
-		err := db.QueryRow("INSERT INTO T_SUPERTASK(SUPERTASK_STATUS_ID) VALUES(1) RETURNING SUPERTASK_ID").Scan(&supertaskId)
+		err = tx.QueryRow("INSERT INTO T_SUPERTASK(SUPERTASK_STATUS_ID) VALUES(1) RETURNING SUPERTASK_ID").Scan(&supertaskVersion.SupertaskId)
 
 		if err != nil {
 			return err
 		}
 
-		supertaskVersion.SupertaskId = supertaskId
-
-		_, err = db.Exec("INSERT INTO T_SUPERTASK_USER_RIGHT(SUPERTASK_ID, USER_ID, SUPERTASK_RIGHT_TYPE_ID) VALUES($1, $2, 1)", supertaskId, supertaskVersion.AuthorUserId)
+		_, err = tx.Exec("INSERT INTO T_SUPERTASK_USER_RIGHT(SUPERTASK_ID, USER_ID, SUPERTASK_RIGHT_TYPE_ID) VALUES($1, $2, 1)", supertaskVersion.SupertaskId, supertaskVersion.AuthorUserId)
 
 		if err != nil {
 			return err
 		}
 
-		_, err = db.Exec("INSERT INTO T_SUPERTASK_LAST_VERSION(SUPERTASK_ID, LAST_VERSION_NUMBER) VALUES($1, 0)", supertaskId)
+		_, err = tx.Exec("INSERT INTO T_SUPERTASK_LAST_VERSION(SUPERTASK_ID, LAST_VERSION_NUMBER) VALUES($1, 0)", supertaskVersion.SupertaskId)
 
 		if err != nil {
 			return err
@@ -104,16 +107,6 @@ func SaveSupertaskVersion(supertaskVersion *SupertaskVersion) error {
 	if supertaskVersion.Commited {
 		// Создаём новую закоммиченную версию задачи: увеличиваем номер максимальной версии и сохраняем в данную версию как закоммиченную.
 		// Рабочую версию данного пользователя удаляем.
-		//var ctx context.Context
-		//tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: 0, ReadOnly: false})
-		ctx := context.TODO()
-		tx, err := db.BeginTx(ctx, nil)
-
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-
 		var lastVersion int32
 		err = tx.QueryRow("SELECT LAST_VERSION_NUMBER FROM T_SUPERTASK_LAST_VERSION WHERE SUPERTASK_ID = $1 FOR UPDATE", supertaskVersion.SupertaskId).Scan(&lastVersion)
 
@@ -177,20 +170,8 @@ func SaveSupertaskVersion(supertaskVersion *SupertaskVersion) error {
 			return err
 		}
 
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-
 	} else {
 		// Просто сохраняем текущую рабочую версию данного пользователя
-
-		ctx := context.TODO()
-		tx, err := db.BeginTx(ctx, nil)
-
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
 
 		if _, err := tx.Exec(`CREATE TEMP TABLE TMP_NEW_SUPERTASK_VERSION
 				(
@@ -201,7 +182,7 @@ func SaveSupertaskVersion(supertaskVersion *SupertaskVersion) error {
 				AUTHOR_USER_ID INTEGER,
 				COMMIT_MESSAGE VARCHAR(512),
 				SUPERTASK_NAME VARCHAR(256),
-				SUPERTASK_DESC VARCHAR(256),
+				SUPERTASK_DESC VARCHAR(512),
 				SUPERTASK_LOGO_HREF VARCHAR(512),
 				SUPERTASK_OBJECT_JSON TEXT,
 				TASKS_NUM INTEGER,
@@ -304,12 +285,12 @@ func SaveSupertaskVersion(supertaskVersion *SupertaskVersion) error {
 		if _, err := tx.Exec(`DROP TABLE TMP_NEW_SUPERTASK_VERSION`); err != nil {
 			return err
 		}
-
-		if err := tx.Commit(); err != nil {
-			return err
-		}
 	}
 
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	*version = supertaskVersion
 	return nil
 }
 
